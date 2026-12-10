@@ -118,6 +118,7 @@ type
     procedure CarregarPullRequests;
     procedure AcrescentarNaConversa(const ATexto: string);
     procedure DefinirAguardando(AAguardando: Boolean);
+    procedure SuspenderTeams(ASuspender: Boolean);
   end;
 
 var
@@ -128,7 +129,89 @@ implementation
 {$R *.dfm}
 
 uses
-  System.IOUtils, Winapi.ShellAPI, Vcl.Graphics, Vcl.Clipbrd;
+  System.IOUtils, Winapi.ShellAPI, Vcl.Graphics, Vcl.Clipbrd, Winapi.TlHelp32, Winapi.PsAPI;
+
+type
+  // O Winapi.WebView2 do Delphi 11 só declara a ICoreWebView2 base. Os métodos da _2 ficam aqui apenas para manter a
+  // ordem da vtable até o TrySuspend da _3.
+  ICoreWebView2TrySuspendCompletedHandler = interface(IUnknown)
+    ['{00F206A7-9D17-4605-91F6-4E8E4DE192E3}']
+    function Invoke(errorCode: HResult; isSuccessful: Integer): HResult; stdcall;
+  end;
+
+  ICoreWebView2_2 = interface(ICoreWebView2)
+    ['{9E8F0CF8-E670-4B5E-B2BC-73E061E3184C}']
+    function add_WebResourceResponseReceived(const eventHandler: IUnknown; out token: EventRegistrationToken): HResult;
+      stdcall;
+    function remove_WebResourceResponseReceived(token: EventRegistrationToken): HResult; stdcall;
+    function NavigateWithWebResourceRequest(const Request: ICoreWebView2WebResourceRequest): HResult; stdcall;
+    function add_DOMContentLoaded(const eventHandler: IUnknown; out token: EventRegistrationToken): HResult; stdcall;
+    function remove_DOMContentLoaded(token: EventRegistrationToken): HResult; stdcall;
+    function Get_CookieManager(out CookieManager: IUnknown): HResult; stdcall;
+    function Get_Environment(out Environment: ICoreWebView2Environment): HResult; stdcall;
+  end;
+
+  ICoreWebView2_3 = interface(ICoreWebView2_2)
+    ['{A0D6DF20-3B92-416D-AA0C-437A9C727857}']
+    function TrySuspend(const handler: ICoreWebView2TrySuspendCompletedHandler): HResult; stdcall;
+    function Resume: HResult; stdcall;
+  end;
+
+  TSuspensaoTeamsConcluida = class(TInterfacedObject, ICoreWebView2TrySuspendCompletedHandler)
+  private
+    FProcessoNavegador: Cardinal;
+  public
+    constructor Create(AProcessoNavegador: Cardinal);
+    function Invoke(errorCode: HResult; isSuccessful: Integer): HResult; stdcall;
+  end;
+
+procedure EsvaziarMemoriaProcesso(AProcesso: Cardinal);
+var
+  LHandle: THandle;
+begin
+  LHandle := OpenProcess(PROCESS_QUERY_INFORMATION or PROCESS_SET_QUOTA, False, AProcesso);
+  if LHandle = 0 then
+    Exit;
+  try
+    EmptyWorkingSet(LHandle);
+  finally
+    CloseHandle(LHandle);
+  end;
+end;
+
+constructor TSuspensaoTeamsConcluida.Create(AProcessoNavegador: Cardinal);
+begin
+  inherited Create;
+  FProcessoNavegador := AProcessoNavegador;
+end;
+
+function TSuspensaoTeamsConcluida.Invoke(errorCode: HResult; isSuccessful: Integer): HResult;
+var
+  LSnapshot: THandle;
+  LEntrada: TProcessEntry32;
+begin
+  Result := S_OK;
+  // Se não suspender (chamada ou áudio em andamento), o Teams segue rodando normalmente.
+  if isSuccessful = 0 then
+    Exit;
+
+  // Suspender não devolve a RAM já ocupada. Como o app do Teams faz em segundo plano, tira da RAM física o processo
+  // do navegador e os filhos dele (páginas, GPU); o Windows traz de volta sob demanda ao reabrir a aba.
+  EsvaziarMemoriaProcesso(FProcessoNavegador);
+  LSnapshot := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if LSnapshot = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    LEntrada.dwSize := SizeOf(LEntrada);
+    if Process32First(LSnapshot, LEntrada) then
+      repeat
+        if LEntrada.th32ParentProcessID = FProcessoNavegador then
+          EsvaziarMemoriaProcesso(LEntrada.th32ProcessID);
+      until not Process32Next(LSnapshot, LEntrada);
+  finally
+    CloseHandle(LSnapshot);
+  end;
+end;
 
 const
   CONFIGURACAO_CLAUDE =
@@ -293,6 +376,9 @@ end;
 
 procedure TFormPrincipal.PageControlChange(Sender: TObject);
 begin
+  if FTeamsCarregado then
+    SuspenderTeams(PageControl.ActivePage <> TabTeams);
+
   if (PageControl.ActivePage = TabPullRequests) and not FPullRequestsCarregados then
     CarregarPullRequests
   else if (PageControl.ActivePage = TabCards) and not FCardsCarregados then
@@ -315,6 +401,26 @@ begin
       'Verifique se o Microsoft Edge WebView2 Runtime está instalado e se o arquivo WebView2Loader.dll está na ' +
       'mesma pasta do ClaudeDelphi.exe.', mtError, [mbOK], 0);
   end;
+end;
+
+procedure TFormPrincipal.SuspenderTeams(ASuspender: Boolean);
+var
+  LWebView: ICoreWebView2_3;
+  LProcessoNavegador: SYSUINT;
+begin
+  if not EdgeBrowserTeams.WebViewCreated or
+    not Supports(EdgeBrowserTeams.DefaultInterface, ICoreWebView2_3, LWebView) then
+    Exit;
+
+  // O WebView só suspende oculto, e esconder a aba não oculta o TEdgeBrowser.
+  EdgeBrowserTeams.ControllerInterface.Set_IsVisible(Integer(LongBool(not ASuspender)));
+  if ASuspender then
+  begin
+    LWebView.Get_BrowserProcessId(LProcessoNavegador);
+    LWebView.TrySuspend(TSuspensaoTeamsConcluida.Create(LProcessoNavegador));
+  end
+  else
+    LWebView.Resume;
 end;
 
 procedure TFormPrincipal.ButtonConfiguracaoClick(Sender: TObject);
