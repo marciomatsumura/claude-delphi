@@ -5,7 +5,7 @@ interface
 uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, Vcl.Controls, Vcl.Forms, Vcl.StdCtrls,
   Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.Dialogs, UExecutorClaude, UPullRequests, USolicitacaoPullRequest,
-  UCardsBusinessmap;
+  UCardsBusinessmap, Vcl.Edge, Winapi.WebView2, Winapi.ActiveX;
 
 type
   TFormPrincipal = class(TForm)
@@ -73,6 +73,8 @@ type
     ButtonConfiguracaoSolicitacao: TButton;
     ButtonConfiguracaoCards: TButton;
     SaveDialogSolicitacao: TSaveDialog;
+    TabTeams: TTabSheet;
+    EdgeBrowserTeams: TEdgeBrowser;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure ButtonEnviarClick(Sender: TObject);
@@ -92,6 +94,7 @@ type
     procedure ButtonEnviarSolicitacaoClick(Sender: TObject);
     procedure ButtonPesquisarCardsClick(Sender: TObject);
     procedure ButtonConfiguracaoClick(Sender: TObject);
+    procedure EdgeBrowserTeamsCreateWebViewCompleted(Sender: TCustomEdgeBrowser; AResult: HRESULT);
   private
     FExecutavel: string;
     FPastaTrabalho: string;
@@ -105,6 +108,7 @@ type
     FMensagemCommitEditada: Boolean;
     FPreenchendoSolicitacao: Boolean;
     FCardsCarregados: Boolean;
+    FTeamsCarregado: Boolean;
     procedure CriarSessao;
     procedure CarregarCards;
     procedure AtualizarBranch;
@@ -292,7 +296,25 @@ begin
   if (PageControl.ActivePage = TabPullRequests) and not FPullRequestsCarregados then
     CarregarPullRequests
   else if (PageControl.ActivePage = TabCards) and not FCardsCarregados then
-    CarregarCards;
+    CarregarCards
+  else if (PageControl.ActivePage = TabTeams) and not FTeamsCarregado then
+  begin
+    FTeamsCarregado := True;
+    // Pasta fixa para o login do Teams sobreviver ao fechar o app.
+    EdgeBrowserTeams.UserDataFolder := TPath.Combine(FPastaTrabalho, 'WebView2');
+    EdgeBrowserTeams.Navigate('https://teams.microsoft.com');
+  end;
+end;
+
+procedure TFormPrincipal.EdgeBrowserTeamsCreateWebViewCompleted(Sender: TCustomEdgeBrowser; AResult: HRESULT);
+begin
+  if not Succeeded(AResult) then
+  begin
+    FTeamsCarregado := False;
+    MessageDlg('Não foi possível abrir o Teams (erro ' + IntToHex(AResult, 8) + ').' + sLineBreak + sLineBreak +
+      'Verifique se o Microsoft Edge WebView2 Runtime está instalado e se o arquivo WebView2Loader.dll está na ' +
+      'mesma pasta do ClaudeDelphi.exe.', mtError, [mbOK], 0);
+  end;
 end;
 
 procedure TFormPrincipal.ButtonConfiguracaoClick(Sender: TObject);

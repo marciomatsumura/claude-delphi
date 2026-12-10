@@ -23,6 +23,8 @@ object FormPrincipal: TFormPrincipal
     Align = alClient
     TabOrder = 0
     OnChange = PageControlChange
+    ExplicitWidth = 812
+    ExplicitHeight = 586
     object TabClaude: TTabSheet
       Caption = 'Claude'
       object MemoConversa: TMemo
@@ -611,6 +613,20 @@ object FormPrincipal: TFormPrincipal
         RowSelect = True
         TabOrder = 1
         ViewStyle = vsReport
+      end
+    end
+    object TabTeams: TTabSheet
+      Caption = 'Teams'
+      ImageIndex = 4
+      object EdgeBrowserTeams: TEdgeBrowser
+        Left = 0
+        Top = 0
+        Width = 812
+        Height = 568
+        Align = alClient
+        TabOrder = 0
+        UserDataFolder = '%LOCALAPPDATA%\bds.exe.WebView2'
+        OnCreateWebViewCompleted = EdgeBrowserTeamsCreateWebViewCompleted
       end
     end
   end
